@@ -1,121 +1,124 @@
-# harbor-box
+# harbor-boat
 
-[![CI](https://github.com/ariana-dot-dev/harbor-box/actions/workflows/ci.yml/badge.svg)](https://github.com/ariana-dot-dev/harbor-box/actions/workflows/ci.yml)
-
-A [Harbor](https://pypi.org/project/harbor/) environment adapter backed by the
-**[Ascii Box](https://box.ascii.dev)** public API.
-
-`BoxEnvironment` runs Harbor agent trials and evals inside an Ascii Box instead
-of a local Docker container, E2B, or Modal. It implements Harbor's
-`BaseEnvironment` surface — lifecycle, command execution, environment variables,
-and file/dir upload + download — on top of Box's public HTTP API.
-
-Some Harbor features aren't available on Box today: network policies, Docker
-image builds / Compose, and GPUs / TPUs / Windows.
-
-## Layout
-
-| Path | What |
-| --- | --- |
-| `sdks/harbor_box_environment.py` | `BoxEnvironment` — the Harbor adapter plus a small async Box API client |
-| `sdks/harbor-box-evals/` | End-to-end evals: a from-scratch Claude Agent SDK coding agent solving tasks inside a Box |
-
-## Install
+Run [Harbor](https://docs.harborframework.com) trials in [boat](https://boat.dev) sandboxes.
 
 ```bash
-pip install harbor-box                 # imports as: harbor_box_environment
+pip install git+https://github.com/ariana-dot-dev/harbor-box
+export BOAT_API_KEY=boat_...
+harbor run -d terminal-bench@2.0 -a oracle -n 4 -e harbor_boat:BoatEnvironment
 ```
 
-Or from a clone of this repo:
+Requires Python 3.12 and Harbor 0.28 or later.
+
+## How it works
+
+Each trial gets one boat sandbox. A boat sandbox is a root Ubuntu VM with Docker and Compose.
+
+```
+harbor (your machine)
+  └── boat sandbox (one per trial, deleted at the end)
+        └── docker compose project "harbor"
+              ├── main      ← built from the task Dockerfile, or pulled from docker_image
+              └── sidecars  ← from the task docker-compose.yaml
+```
+
+| Harbor | What happens on boat |
+|---|---|
+| `start` | Creates a sandbox. Builds the task `Dockerfile`, or pulls `docker_image`. Starts the Compose project. Then sets the network policy. |
+| `exec` | Runs the command in the `main` container, as the image user (root by default). Honors `user`, `cwd`, `env` and the timeout. |
+| `upload_*`, `download_*` | Copies files to and from the `main` container, as root. |
+| Network policy | `no-network` and `allowlist` use the boat network policy. The boat host enforces it for every container. Harbor can change it between phases. |
+| Compose tasks | Sidecars run in the same sandbox. Per-service operations work. |
+| `stop` | Deletes the sandbox. With `--no-delete`, stops it and keeps its disk. |
+
+The adapter reuses Harbor's own Compose files and its Docker-in-Docker operations. A task behaves as it does on Harbor's local Docker environment.
+
+## API key
 
 ```bash
-pip install -r requirements.txt        # harbor>=0.14.0, httpx, tenacity
+boat api-key create harbor --preset ci
 ```
 
-## Configure
+A `ci` key runs tasks with a public network. To run tasks with `no-network` or `allowlist`, the key needs the `network.write` action:
 
 ```bash
-cp .env.example .env
-# fill in BOX_API_KEY
+boat api-key create harbor --actions sandbox.create,sandbox.read,sandbox.update,sandbox.stop,sandbox.delete-own,exec,file.read,file.write,network.write,snapshot.read,snapshot.write,account.read
 ```
 
-`BOX_API_KEY` is required — get one at <https://box.ascii.dev>. Your `.env` is
-gitignored; never commit secrets.
+Each sandbox is a no-env sandbox: the trial gets none of the secrets of your boat account.
 
-## Use it with Harbor
+## Options
+
+Pass options with `--ek key=value`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `snapshot_cache` | `false` | Save the built images in a boat saved snapshot. See below. |
+| `docker_config` | none | Path of a Docker `config.json` with the `auths` of your private registries. |
+| `sandbox_type` | `default` | boat machine size: `small`, `default`, `large`, `xlarge`. |
+| `ttl_seconds` | `14400` | boat stops the sandbox this long after its start, also when Harbor dies. Set it above your longest trial. |
+| `base_url` | `https://boat.dev/api/v1` | boat API base URL. |
+
+## Fast repeat trials
+
+Without the cache, each trial builds or pulls its image. With `--ek snapshot_cache=true`:
+
+1. The first trial of an environment builds the images and saves the sandbox as a boat saved snapshot.
+2. Every later trial of the same environment starts from that saved snapshot and does not build.
+
+The name of the saved snapshot is `harbor-<hash>`. The hash covers the task `environment/` directory and `docker_image`. A changed Dockerfile makes a new saved snapshot.
+
+Measured with `e2e/tasks/dockerfile-libreoffice` (the build installs LibreOffice):
+
+| Trial | Environment setup | Whole trial |
+|---|---|---|
+| No cache | 50 s | 61 s |
+| Cache, first trial (build 43 s + save 94 s) | 152 s | 166 s |
+| Cache, later trial | 14 s | 31 s |
+| Cache, 4 later trials at the same time | 12 to 20 s | 29 to 36 s |
+
+Your plan includes a number of saved snapshots. Above it, each one costs money each day. Delete the ones that you do not use.
+
+## Network policy
+
+| Harbor `network_mode` | boat policy |
+|---|---|
+| `public` | `open` |
+| `no-network` | `deny` |
+| `allowlist` | `allow` with `allowed_hosts`. An empty list is `deny`. |
+
+- The adapter sets the policy after the build. The build has the network.
+- A policy in `[agent]` or `[verifier]` applies to that phase only.
+- Entries can be host names, `*.` wildcards, IPv4 addresses and IPv4 ranges.
+
+## Private registries
 
 ```bash
-export BOX_API_KEY=...
-harbor task run path/to/task.yaml \
-  --environment-import-path harbor_box_environment:BoxEnvironment
+harbor run -p my-task -a oracle -e harbor_boat:BoatEnvironment --ek docker_config=$HOME/.docker/config.json
 ```
 
-## Preparing the environment
+The file must hold the credentials inline, under `auths`. A file that points to a credential store (`credsStore`) does not work in the sandbox. The adapter puts the file under `/tmp` in the sandbox. A saved snapshot does not keep it.
 
-Box runs a ready Ubuntu image — it doesn't build Docker images. The adapter
-prepares each box from your Harbor environment directory instead:
+## Limits
 
-- **Files** in the environment directory are uploaded into the box's working
-  directory at start, so fixtures, configs, and scripts are in place before the
-  agent runs.
-- The **`Dockerfile`** is read only for its `WORKDIR`; build steps
-  (`RUN` / `COPY` / …) are not executed. Install dependencies from a setup
-  command (`await env.exec(...)`) or your agent, not the image.
-- **Environment variables** come from the Harbor environment config and are
-  forwarded into the box; per-command env is passed through `exec`.
+- Linux tasks only. No GPUs.
+- boat machines have 4 vCPU and 8 GB by default. For a larger task, set `sandbox_type`.
+- Not tested: `harbor run --stream` and `--record`, `--force-build` with the cache, commands that print more than 1 MiB.
 
-```python
-task_env_config = EnvironmentConfig(
-    workdir="/workspace",
-    env={"DATABASE_URL": "postgres://..."},
-)
-```
+## Migrate from harbor-box 0.1
 
-**Have a Dockerfile?** Reproduce its `RUN` / `COPY` / `WORKDIR` steps on Box as a
-runtime setup (outbound network works, so apt/pip/npm installs run). A complete,
-runnable example is in
-[`examples/dockerfile_to_box.py`](examples/dockerfile_to_box.py).
+| harbor-box 0.1 | harbor-boat |
+|---|---|
+| `pip install harbor-box` | `pip install git+https://github.com/ariana-dot-dev/harbor-box` |
+| `BOX_API_KEY` | `BOAT_API_KEY` |
+| `-e harbor_box_environment:BoxEnvironment` | `-e harbor_boat:BoatEnvironment` |
 
-## Cleanup & billing
+The old import path and the old key name still work.
 
-Harbor stops the box as soon as a trial (one eval run) finishes — including when
-it errors — so a box only costs you while a trial is actually running. By default
-`stop()` removes the box (`delete=True`, matching Harbor); pass `delete=False` to
-keep a resumable snapshot instead. Either way compute billing stops. The
-`ttl_seconds` you set is just a safety backstop for an abandoned box.
+## End-to-end tests
 
-## Isolation
-
-Boxes are **no-env by default**: a trial gets none of your Box account's secrets,
-credentials, or cloned repos and can't act on your account or other boxes. Pass
-`no_env=False` to use your account's environment instead, configured in the
-[Box dashboard](https://box.ascii.dev/box/dashboard). See
-[Secrets & Setup](https://docs.ascii.dev/box/secrets).
-
-## Verify the adapter
-
-A self-contained end-to-end self-test exercises start → persistent/per-command
-env vars → binary upload/download → nested directory upload/download → stop:
+`e2e/tasks/` holds the tasks that prove each feature on real sandboxes. Each one gives reward 1 with the oracle agent. The script fails if one does not:
 
 ```bash
-export BOX_API_KEY=...
-python sdks/harbor_box_environment.py
-# -> Box Harbor adapter e2e self-test PASSED
+bash e2e/run.sh
 ```
-
-CI runs this self-test on every push.
-
-## Evals
-
-A from-scratch [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-typescript)
-coding agent solving tasks inside a Box, scored by inspecting the result. See
-[`sdks/harbor-box-evals/README.md`](sdks/harbor-box-evals/README.md).
-
-## Releasing
-
-Maintainers publish `harbor-box` to PyPI from a local checkout — see
-[`docs/release.md`](docs/release.md). CI never publishes.
-
-## License
-
-[MIT](LICENSE).

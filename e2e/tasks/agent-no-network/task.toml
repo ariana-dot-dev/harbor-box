@@ -1,0 +1,15 @@
+schema_version = "1.4"
+
+[metadata]
+
+[verifier]
+timeout_sec = 120.0
+
+# Only the agent phase has no network. Harbor changes the policy of the
+# running sandbox before and after the agent.
+[agent]
+timeout_sec = 120.0
+network_mode = "no-network"
+
+[environment]
+network_mode = "public"

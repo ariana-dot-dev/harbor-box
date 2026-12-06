@@ -3,18 +3,17 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "harbor-box"
-version = "0.1.2"
-description = "Harbor environment adapter backed by the Ascii Box public API"
+name = "harbor-boat"
+version = "0.2.0"
+description = "Harbor environment adapter for boat sandboxes (boat.dev)"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
-authors = [{ name = "Harbor" }]
-keywords = ["harbor", "ascii-box", "ai-agents", "sandbox"]
+authors = [{ name = "boat" }]
+keywords = ["harbor", "boat", "terminal-bench", "evals", "sandbox"]
 dependencies = [
-  "harbor>=0.14.0",
-  "httpx",
-  "tenacity",
+  "harbor>=0.28.0",
+  "httpx>=0.27.0",
 ]
 classifiers = [
   "Programming Language :: Python :: 3.12",
@@ -24,15 +23,17 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ariana-dot-dev/harbor-box"
+Homepage = "https://boat.dev"
 Repository = "https://github.com/ariana-dot-dev/harbor-box"
 Issues = "https://github.com/ariana-dot-dev/harbor-box/issues"
 
-# The distributable is the single adapter module `harbor_box_environment`,
-# which lives under sdks/. The evals (sdks/harbor-box-evals) are examples and
-# are intentionally not packaged.
+# harbor_boat is the adapter. harbor_box_environment is the deprecated alias
+# that keeps `-e harbor_box_environment:BoxEnvironment` working.
 [tool.setuptools]
 py-modules = ["harbor_box_environment"]
 
 [tool.setuptools.package-dir]
-"" = "sdks"
+"" = "src"
+
+[tool.setuptools.packages.find]
+where = ["src"]
