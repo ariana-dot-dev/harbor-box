@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  test:
+  e2e:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,21 +15,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements-dev.txt
 
-      - name: Install dependencies
-        run: pip install -r requirements-dev.txt
+      - name: Install
+        run: pip install .
 
-      - name: Unit tests (contract + config validation)
-        run: python -m pytest sdks/harbor-box-evals/adapter_test.py -m "not real_box" -v
+      - name: Import
+        run: python -c "import harbor_boat, harbor_box_environment"
 
-      - name: Live Box validation
+      - name: Real Harbor runs on real boat sandboxes
         env:
-          BOX_API_KEY: ${{ secrets.BOX_API_KEY }}
+          BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
         run: |
-          if [ -z "$BOX_API_KEY" ]; then
-            echo "::warning::BOX_API_KEY secret not set; skipping live Box validation (expected on fork PRs)."
+          if [ -z "$BOAT_API_KEY" ]; then
+            echo "::warning::BOAT_API_KEY secret not set; e2e skipped (expected on fork PRs)."
             exit 0
           fi
-          python -m pytest sdks/harbor-box-evals/adapter_test.py -m real_box -v
+          bash e2e/run.sh

@@ -1,0 +1,39 @@
+name: Publish to PyPI
+
+# Push a tag v<version> that matches pyproject.toml. PyPI trusts this workflow
+# (Trusted Publishing): no token is stored anywhere.
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tag matches the package version
+        run: |
+          version="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME is not v$version"; exit 1; }
+
+      - name: Build
+        run: |
+          pip install build twine
+          python -m build
+          twine check dist/*
+
+      - name: The built wheel installs and imports
+        run: |
+          pip install dist/*.whl
+          python -c "import harbor_boat, harbor_box_environment"
+
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@release/v1
